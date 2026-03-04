@@ -1,0 +1,18 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "0.1.0",
+    "FriendlyName": "Animation MCP Reader",
+    "Description": "Exposes animation asset internals (montage sections, blend space samples, ABP state machines, notify editing, bone tracks) as JSON for AI tooling via Python scripting.",
+    "Category": "Editor",
+    "CreatedBy": "Leviathan Team",
+    "CanContainContent": false,
+    "IsBetaVersion": true,
+    "Modules": [
+        {
+            "Name": "AnimationMCPReader",
+            "Type": "Editor",
+            "LoadingPhase": "Default"
+        }
+    ]
+}
