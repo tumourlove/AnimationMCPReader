@@ -11,6 +11,7 @@
 #include "AnimationStateMachineGraph.h"
 #include "AnimStateNode.h"
 #include "AnimStateTransitionNode.h"
+#include "AnimStateEntryNode.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Editor.h"
@@ -156,7 +157,7 @@ FString UAnimationMCPReaderLibrary::SetSectionTime(const FString& AssetPath, con
 
     FCompositeSection& Section = Montage->GetAnimCompositeSection(SectionIndex);
     Section.SetTime(NewTime);
-    Section.Link(Montage);
+    Section.Link(Montage, NewTime, 0);
 
     GEditor->EndTransaction();
 
@@ -216,7 +217,9 @@ FString UAnimationMCPReaderLibrary::EditBlendSpaceSample(const FString& AssetPat
         UAnimSequence* Anim = Cast<UAnimSequence>(LoadAsset(AnimPath));
         if (Anim)
         {
-            BS->EditSampleAnimation(SampleIndex, Anim);
+            // No public EditSampleAnimation — delete and re-add with new animation at same position
+            BS->DeleteSample(SampleIndex);
+            BS->AddSample(Anim, NewValue);
         }
     }
 
@@ -494,15 +497,18 @@ FString UAnimationMCPReaderLibrary::GetStateMachines(const FString& AssetPath)
                 {
                     TSharedPtr<FJsonObject> TransObj = MakeShared<FJsonObject>();
 
-                    UAnimStateNode* PrevState = TransNode->GetPreviousState();
-                    UAnimStateNode* NextState = TransNode->GetNextState();
+                    UAnimStateNodeBase* PrevState = TransNode->GetPreviousState();
+                    UAnimStateNodeBase* NextState = TransNode->GetNextState();
 
-                    TransObj->SetStringField(TEXT("from"), PrevState ? PrevState->GetStateName() : TEXT("?"));
-                    TransObj->SetStringField(TEXT("to"), NextState ? NextState->GetStateName() : TEXT("?"));
+                    UAnimStateNode* PrevStateNode = Cast<UAnimStateNode>(PrevState);
+                    UAnimStateNode* NextStateNode = Cast<UAnimStateNode>(NextState);
+
+                    TransObj->SetStringField(TEXT("from"), PrevStateNode ? PrevStateNode->GetStateName() : TEXT("?"));
+                    TransObj->SetStringField(TEXT("to"), NextStateNode ? NextStateNode->GetStateName() : TEXT("?"));
                     TransObj->SetNumberField(TEXT("cross_fade_duration"), TransNode->CrossfadeDuration);
                     TransObj->SetStringField(TEXT("blend_mode"),
-                        TransNode->CrossfadeMode == EAlphaBlendOption::Linear ? TEXT("Linear") :
-                        TransNode->CrossfadeMode == EAlphaBlendOption::Cubic ? TEXT("Cubic") :
+                        TransNode->BlendMode == EAlphaBlendOption::Linear ? TEXT("Linear") :
+                        TransNode->BlendMode == EAlphaBlendOption::Cubic ? TEXT("Cubic") :
                         TEXT("Other"));
                     TransObj->SetBoolField(TEXT("bidirectional"), TransNode->Bidirectional);
 
@@ -615,15 +621,18 @@ FString UAnimationMCPReaderLibrary::GetTransitions(const FString& AssetPath, con
 
                 TSharedPtr<FJsonObject> TransObj = MakeShared<FJsonObject>();
 
-                UAnimStateNode* PrevState = TransNode->GetPreviousState();
-                UAnimStateNode* NextState = TransNode->GetNextState();
+                UAnimStateNodeBase* PrevState = TransNode->GetPreviousState();
+                UAnimStateNodeBase* NextState = TransNode->GetNextState();
 
-                TransObj->SetStringField(TEXT("from"), PrevState ? PrevState->GetStateName() : TEXT("?"));
-                TransObj->SetStringField(TEXT("to"), NextState ? NextState->GetStateName() : TEXT("?"));
+                UAnimStateNode* PrevStateNode = Cast<UAnimStateNode>(PrevState);
+                UAnimStateNode* NextStateNode = Cast<UAnimStateNode>(NextState);
+
+                TransObj->SetStringField(TEXT("from"), PrevStateNode ? PrevStateNode->GetStateName() : TEXT("?"));
+                TransObj->SetStringField(TEXT("to"), NextStateNode ? NextStateNode->GetStateName() : TEXT("?"));
                 TransObj->SetNumberField(TEXT("cross_fade_duration"), TransNode->CrossfadeDuration);
                 TransObj->SetStringField(TEXT("blend_mode"),
-                    TransNode->CrossfadeMode == EAlphaBlendOption::Linear ? TEXT("Linear") :
-                    TransNode->CrossfadeMode == EAlphaBlendOption::Cubic ? TEXT("Cubic") :
+                    TransNode->BlendMode == EAlphaBlendOption::Linear ? TEXT("Linear") :
+                    TransNode->BlendMode == EAlphaBlendOption::Cubic ? TEXT("Cubic") :
                     TEXT("Other"));
                 TransObj->SetBoolField(TEXT("bidirectional"), TransNode->Bidirectional);
 
