@@ -5,6 +5,10 @@
 #include "Animation/BlendSpace.h"
 #include "Animation/AnimBlueprint.h"
 #include "Animation/AnimBlueprintGeneratedClass.h"
+#include "Animation/Skeleton.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshSocket.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "AnimGraphNode_Base.h"
 #include "AnimGraphNode_StateMachine.h"
 #include "AnimGraphNode_LinkedAnimLayer.h"
@@ -46,6 +50,16 @@ UAnimBlueprint* UAnimationMCPReaderLibrary::LoadAnimBlueprint(const FString& Ass
 UAnimSequence* UAnimationMCPReaderLibrary::LoadAnimSequence(const FString& AssetPath)
 {
     return Cast<UAnimSequence>(LoadAsset(AssetPath));
+}
+
+USkeleton* UAnimationMCPReaderLibrary::LoadSkeleton(const FString& AssetPath)
+{
+    return Cast<USkeleton>(LoadAsset(AssetPath));
+}
+
+USkeletalMesh* UAnimationMCPReaderLibrary::LoadSkeletalMesh(const FString& AssetPath)
+{
+    return Cast<USkeletalMesh>(LoadAsset(AssetPath));
 }
 
 FString UAnimationMCPReaderLibrary::ErrorJson(const FString& Msg)
@@ -431,6 +445,185 @@ FString UAnimationMCPReaderLibrary::SetBoneTrackKeys(const FString& AssetPath, c
 }
 
 // ---------------------------------------------------------------------------
+// Virtual Bones
+// ---------------------------------------------------------------------------
+
+FString UAnimationMCPReaderLibrary::AddVirtualBone(const FString& AssetPath, const FString& SourceBone, const FString& TargetBone)
+{
+    USkeleton* Skeleton = LoadSkeleton(AssetPath);
+    if (!Skeleton) return ErrorJson(FString::Printf(TEXT("Skeleton not found: %s"), *AssetPath));
+
+    FName VBoneName;
+
+    GEditor->BeginTransaction(FText::FromString(TEXT("Add Virtual Bone")));
+    Skeleton->Modify();
+
+    bool bSuccess = Skeleton->AddNewVirtualBone(FName(*SourceBone), FName(*TargetBone), VBoneName);
+
+    GEditor->EndTransaction();
+
+    if (!bSuccess)
+        return ErrorJson(FString::Printf(TEXT("Failed to add virtual bone from '%s' to '%s'"), *SourceBone, *TargetBone));
+
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetStringField(TEXT("virtual_bone"), VBoneName.ToString());
+    Root->SetStringField(TEXT("source"), SourceBone);
+    Root->SetStringField(TEXT("target"), TargetBone);
+    return SuccessJson(Root);
+}
+
+FString UAnimationMCPReaderLibrary::RemoveVirtualBones(const FString& AssetPath, const TArray<FString>& BoneNames)
+{
+    USkeleton* Skeleton = LoadSkeleton(AssetPath);
+    if (!Skeleton) return ErrorJson(FString::Printf(TEXT("Skeleton not found: %s"), *AssetPath));
+
+    GEditor->BeginTransaction(FText::FromString(TEXT("Remove Virtual Bones")));
+    Skeleton->Modify();
+
+    TArray<FString> Removed;
+    if (BoneNames.Num() == 0)
+    {
+        // Remove all virtual bones — collect names first, then remove in bulk
+        TArray<FName> AllVBNames;
+        for (const FVirtualBone& VB : Skeleton->GetVirtualBones())
+        {
+            AllVBNames.Add(VB.VirtualBoneName);
+        }
+        if (AllVBNames.Num() > 0)
+        {
+            Skeleton->RemoveVirtualBones(AllVBNames);
+        }
+        Removed.Add(TEXT("all"));
+    }
+    else
+    {
+        TArray<FName> NamesToRemove;
+        for (const FString& Name : BoneNames)
+        {
+            NamesToRemove.Add(FName(*Name));
+            Removed.Add(Name);
+        }
+        Skeleton->RemoveVirtualBones(NamesToRemove);
+    }
+
+    GEditor->EndTransaction();
+
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    TArray<TSharedPtr<FJsonValue>> RemovedArr;
+    for (const FString& R : Removed)
+        RemovedArr.Add(MakeShared<FJsonValueString>(R));
+    Root->SetArrayField(TEXT("removed"), RemovedArr);
+    return SuccessJson(Root);
+}
+
+// ---------------------------------------------------------------------------
+// Skeleton Info (C++ — avoids Python property crashes)
+// ---------------------------------------------------------------------------
+
+FString UAnimationMCPReaderLibrary::GetSkeletonInfo(const FString& AssetPath)
+{
+    USkeleton* Skeleton = LoadSkeleton(AssetPath);
+    if (!Skeleton) return ErrorJson(FString::Printf(TEXT("Skeleton not found: %s"), *AssetPath));
+
+    const FReferenceSkeleton& RefSkel = Skeleton->GetReferenceSkeleton();
+    int32 BoneCount = RefSkel.GetNum();
+
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetStringField(TEXT("asset_path"), AssetPath);
+    Root->SetNumberField(TEXT("bone_count"), BoneCount);
+
+    // Bone hierarchy
+    TArray<TSharedPtr<FJsonValue>> BonesArr;
+    for (int32 i = 0; i < BoneCount; ++i)
+    {
+        TSharedPtr<FJsonObject> BoneObj = MakeShared<FJsonObject>();
+        BoneObj->SetNumberField(TEXT("index"), i);
+        BoneObj->SetStringField(TEXT("name"), RefSkel.GetBoneName(i).ToString());
+        BoneObj->SetNumberField(TEXT("parent_index"), RefSkel.GetParentIndex(i));
+        if (RefSkel.GetParentIndex(i) != INDEX_NONE)
+            BoneObj->SetStringField(TEXT("parent_name"), RefSkel.GetBoneName(RefSkel.GetParentIndex(i)).ToString());
+        BonesArr.Add(MakeShared<FJsonValueObject>(BoneObj));
+    }
+    Root->SetArrayField(TEXT("bones"), BonesArr);
+
+    // Virtual bones
+    const TArray<FVirtualBone>& VBones = Skeleton->GetVirtualBones();
+    TArray<TSharedPtr<FJsonValue>> VBonesArr;
+    for (const FVirtualBone& VB : VBones)
+    {
+        TSharedPtr<FJsonObject> VBObj = MakeShared<FJsonObject>();
+        VBObj->SetStringField(TEXT("name"), VB.VirtualBoneName.ToString());
+        VBObj->SetStringField(TEXT("source"), VB.SourceBoneName.ToString());
+        VBObj->SetStringField(TEXT("target"), VB.TargetBoneName.ToString());
+        VBonesArr.Add(MakeShared<FJsonValueObject>(VBObj));
+    }
+    Root->SetArrayField(TEXT("virtual_bones"), VBonesArr);
+
+    return SuccessJson(Root);
+}
+
+FString UAnimationMCPReaderLibrary::GetSkeletalMeshInfo(const FString& AssetPath)
+{
+    USkeletalMesh* Mesh = LoadSkeletalMesh(AssetPath);
+    if (!Mesh) return ErrorJson(FString::Printf(TEXT("SkeletalMesh not found: %s"), *AssetPath));
+
+    TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetStringField(TEXT("asset_path"), AssetPath);
+
+    // Skeleton
+    USkeleton* Skel = Mesh->GetSkeleton();
+    Root->SetStringField(TEXT("skeleton"), Skel ? Skel->GetPathName() : TEXT("None"));
+
+    // Morph targets — K2_GetAllMorphTargetNames returns TArray<FString> in UE 5.7
+    TArray<TSharedPtr<FJsonValue>> MorphArr;
+    TArray<FString> MorphNames = Mesh->K2_GetAllMorphTargetNames();
+    for (const FString& MorphName : MorphNames)
+    {
+        MorphArr.Add(MakeShared<FJsonValueString>(MorphName));
+    }
+    Root->SetArrayField(TEXT("morph_targets"), MorphArr);
+    Root->SetNumberField(TEXT("morph_target_count"), MorphArr.Num());
+
+    // Sockets
+    TArray<TSharedPtr<FJsonValue>> SocketArr;
+    for (int32 i = 0; i < Mesh->NumSockets(); ++i)
+    {
+        USkeletalMeshSocket* Sock = Mesh->GetSocketByIndex(i);
+        if (!Sock) continue;
+        TSharedPtr<FJsonObject> SockObj = MakeShared<FJsonObject>();
+        SockObj->SetStringField(TEXT("name"), Sock->SocketName.ToString());
+        SockObj->SetStringField(TEXT("bone"), Sock->BoneName.ToString());
+        SocketArr.Add(MakeShared<FJsonValueObject>(SockObj));
+    }
+    Root->SetArrayField(TEXT("sockets"), SocketArr);
+    Root->SetNumberField(TEXT("socket_count"), SocketArr.Num());
+
+    // LOD count — safe C++ access
+    int32 LODCount = 0;
+    if (FSkeletalMeshRenderData* RenderData = Mesh->GetResourceForRendering())
+    {
+        LODCount = RenderData->LODRenderData.Num();
+    }
+    Root->SetNumberField(TEXT("lod_count"), LODCount);
+
+    // Materials
+    TArray<TSharedPtr<FJsonValue>> MatArr;
+    for (int32 i = 0; i < Mesh->GetMaterials().Num(); ++i)
+    {
+        const FSkeletalMaterial& MatSlot = Mesh->GetMaterials()[i];
+        TSharedPtr<FJsonObject> MatObj = MakeShared<FJsonObject>();
+        MatObj->SetNumberField(TEXT("index"), i);
+        MatObj->SetStringField(TEXT("name"), MatSlot.MaterialSlotName.ToString());
+        MatObj->SetStringField(TEXT("material"), MatSlot.MaterialInterface ? MatSlot.MaterialInterface->GetPathName() : TEXT("None"));
+        MatArr.Add(MakeShared<FJsonValueObject>(MatObj));
+    }
+    Root->SetArrayField(TEXT("materials"), MatArr);
+    Root->SetNumberField(TEXT("material_count"), MatArr.Num());
+
+    return SuccessJson(Root);
+}
+
+// ---------------------------------------------------------------------------
 // ABP Graph Reading
 // ---------------------------------------------------------------------------
 
@@ -708,6 +901,104 @@ FString UAnimationMCPReaderLibrary::GetBlendNodes(const FString& AssetPath, cons
     }
 
     return ErrorJson(FString::Printf(TEXT("Graph '%s' not found"), *GraphName));
+}
+
+FString UAnimationMCPReaderLibrary::GetGraphs(const FString& AssetPath)
+{
+	UAnimBlueprint* ABP = LoadAnimBlueprint(AssetPath);
+	if (!ABP) return ErrorJson(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
+
+	TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetStringField(TEXT("asset_path"), AssetPath);
+	TArray<TSharedPtr<FJsonValue>> GraphsArr;
+
+	for (UEdGraph* Graph : ABP->FunctionGraphs)
+	{
+		if (!Graph) continue;
+
+		TSharedPtr<FJsonObject> GraphObj = MakeShared<FJsonObject>();
+		GraphObj->SetStringField(TEXT("name"), Graph->GetName());
+		GraphObj->SetNumberField(TEXT("node_count"), Graph->Nodes.Num());
+
+		// Categorize nodes
+		int32 AnimNodeCount = 0;
+		int32 StateMachineCount = 0;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (Cast<UAnimGraphNode_StateMachine>(Node))
+			{
+				StateMachineCount++;
+			}
+			if (Cast<UAnimGraphNode_Base>(Node))
+			{
+				AnimNodeCount++;
+			}
+		}
+		GraphObj->SetNumberField(TEXT("anim_node_count"), AnimNodeCount);
+		GraphObj->SetNumberField(TEXT("state_machine_count"), StateMachineCount);
+
+		GraphsArr.Add(MakeShared<FJsonValueObject>(GraphObj));
+	}
+
+	Root->SetArrayField(TEXT("graphs"), GraphsArr);
+	Root->SetNumberField(TEXT("count"), GraphsArr.Num());
+	return SuccessJson(Root);
+}
+
+FString UAnimationMCPReaderLibrary::GetNodes(const FString& AssetPath, const FString& NodeClassFilter)
+{
+	UAnimBlueprint* ABP = LoadAnimBlueprint(AssetPath);
+	if (!ABP) return ErrorJson(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
+
+	TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
+	Root->SetStringField(TEXT("asset_path"), AssetPath);
+	if (!NodeClassFilter.IsEmpty())
+	{
+		Root->SetStringField(TEXT("filter_class"), NodeClassFilter);
+	}
+	TArray<TSharedPtr<FJsonValue>> NodesArr;
+
+	for (UEdGraph* Graph : ABP->FunctionGraphs)
+	{
+		if (!Graph) continue;
+
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			UAnimGraphNode_Base* AnimNode = Cast<UAnimGraphNode_Base>(Node);
+			if (!AnimNode) continue;
+
+			FString ClassName = AnimNode->GetClass()->GetName();
+			if (!NodeClassFilter.IsEmpty() && !ClassName.Contains(NodeClassFilter))
+			{
+				continue;
+			}
+
+			TSharedPtr<FJsonObject> NodeObj = MakeShared<FJsonObject>();
+			NodeObj->SetStringField(TEXT("class"), ClassName);
+			NodeObj->SetStringField(TEXT("name"), AnimNode->GetName());
+			NodeObj->SetStringField(TEXT("title"), AnimNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString());
+			NodeObj->SetStringField(TEXT("graph"), Graph->GetName());
+
+			// Connected pins
+			TArray<TSharedPtr<FJsonValue>> PinsArr;
+			for (UEdGraphPin* Pin : AnimNode->Pins)
+			{
+				if (!Pin || Pin->LinkedTo.Num() == 0) continue;
+				TSharedPtr<FJsonObject> PinObj = MakeShared<FJsonObject>();
+				PinObj->SetStringField(TEXT("name"), Pin->GetName());
+				PinObj->SetStringField(TEXT("direction"), Pin->Direction == EGPD_Input ? TEXT("Input") : TEXT("Output"));
+				PinObj->SetNumberField(TEXT("connections"), Pin->LinkedTo.Num());
+				PinsArr.Add(MakeShared<FJsonValueObject>(PinObj));
+			}
+			NodeObj->SetArrayField(TEXT("connected_pins"), PinsArr);
+
+			NodesArr.Add(MakeShared<FJsonValueObject>(NodeObj));
+		}
+	}
+
+	Root->SetArrayField(TEXT("nodes"), NodesArr);
+	Root->SetNumberField(TEXT("count"), NodesArr.Num());
+	return SuccessJson(Root);
 }
 
 FString UAnimationMCPReaderLibrary::GetLinkedLayers(const FString& AssetPath)

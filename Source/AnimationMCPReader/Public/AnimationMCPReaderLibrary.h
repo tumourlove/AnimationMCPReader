@@ -49,12 +49,32 @@ public:
     UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|ABP")
     static FString GetLinkedLayers(const FString& AssetPath);
 
+    UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|ABP")
+    static FString GetGraphs(const FString& AssetPath);
+
+    UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|ABP")
+    static FString GetNodes(const FString& AssetPath, const FString& NodeClassFilter);
+
     // --- Notify Editing ---
     UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|Notify")
     static FString SetNotifyTime(const FString& AssetPath, int32 NotifyIndex, float NewTime);
 
     UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|Notify")
     static FString SetNotifyDuration(const FString& AssetPath, int32 NotifyIndex, float NewDuration);
+
+    // --- Virtual Bones ---
+    UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|VirtualBone")
+    static FString AddVirtualBone(const FString& AssetPath, const FString& SourceBone, const FString& TargetBone);
+
+    UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|VirtualBone")
+    static FString RemoveVirtualBones(const FString& AssetPath, const TArray<FString>& BoneNames);
+
+    // --- Skeleton Info ---
+    UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|Skeleton")
+    static FString GetSkeletonInfo(const FString& AssetPath);
+
+    UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|Skeleton")
+    static FString GetSkeletalMeshInfo(const FString& AssetPath);
 
     // --- Bone Tracks ---
     UFUNCTION(BlueprintCallable, Category = "AnimationMCPReader|BoneTrack")
@@ -72,6 +92,8 @@ private:
     static UBlendSpace* LoadBlendSpace(const FString& AssetPath);
     static UAnimBlueprint* LoadAnimBlueprint(const FString& AssetPath);
     static UAnimSequence* LoadAnimSequence(const FString& AssetPath);
+    static USkeleton* LoadSkeleton(const FString& AssetPath);
+    static USkeletalMesh* LoadSkeletalMesh(const FString& AssetPath);
     static FString ErrorJson(const FString& Msg);
     static FString SuccessJson(const TSharedPtr<FJsonObject>& Data);
 };
